@@ -7,7 +7,7 @@ using UnityEngine;
 ///   _RippleImpacts[8]  - expanding rings started on each collision: xyz = hit point, w = start time
 ///   _RippleTime        - clock for the waves (Time.time)
 ///   _RippleEnabled     - 0 in condition C1 (static walls), 1 in C2 (ripple)
-///
+///    
 /// The ripples are real vertex displacement (the wall geometry moves). Collision detection in
 /// BodyTracker still uses the flat wall plane, so the visuals never change the measurements.
 ///
