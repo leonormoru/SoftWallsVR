@@ -119,6 +119,58 @@ NavMeshSettings:
     debug:
       m_Flags: 0
   m_NavMeshData: {fileID: 0}
+--- !u!1 &7956574
+GameObject:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  serializedVersion: 6
+  m_Component:
+  - component: {fileID: 7956576}
+  - component: {fileID: 7956575}
+  m_Layer: 0
+  m_Name: WallRipple
+  m_TagString: Untagged
+  m_Icon: {fileID: 0}
+  m_NavMeshLayer: 0
+  m_StaticEditorFlags: 0
+  m_IsActive: 1
+--- !u!114 &7956575
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7956574}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 34710399ef1621d4789147dfd408af47, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::WallRippleController
+  tracker: {fileID: 0}
+  logger: {fileID: 0}
+  startDistance: 0.4
+  headStrength: 1
+  handStrength: 1
+  responsiveness: 12
+  impactRings: 1
+  ripplesEnabled: 1
+--- !u!4 &7956576
+Transform:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7956574}
+  serializedVersion: 2
+  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
+  m_LocalPosition: {x: -0, y: 0, z: -0}
+  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_ConstrainProportionsScale: 0
+  m_Children: []
+  m_Father: {fileID: 0}
+  m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
 --- !u!1 &299639867
 GameObject:
   m_ObjectHideFlags: 0
@@ -623,7 +675,7 @@ MonoBehaviour:
   depth: 2.5
   wallHeight: 2.5
   vertexSpacing: 0.025
-  wallMaterial: {fileID: 2100000, guid: 2225300270e37b049ad2918c99524496, type: 2}
+  wallMaterial: {fileID: 2100000, guid: a3cab91d5cab725419742ef8655956ab, type: 2}
   floorMaterial: {fileID: 2100000, guid: 704f5ec8b57eb5644958e5107eff5ba6, type: 2}
   head: {fileID: 1247506299}
   recenterAction:
@@ -826,7 +878,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 6598815579406187037, guid: 18ddb545287c546e19cc77dc9fbb2189, type: 3}
       propertyPath: m_IsActive
-      value: 0
+      value: 1
       objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
@@ -933,3 +985,4 @@ SceneRoots:
   - {fileID: 2092139010}
   - {fileID: 1028793177}
   - {fileID: 1129810864}
+  - {fileID: 7956576}

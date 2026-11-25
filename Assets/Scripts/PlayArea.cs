@@ -23,6 +23,9 @@ public class PlayArea : MonoBehaviour
     [Tooltip("Distance between wall vertices. 0.025 = 2.5 cm (about 10k vertices per 2.5 m wall).")]
     [Range(0.01f, 0.1f)] public float vertexSpacing = 0.025f;
 
+    [Tooltip("Hidden extra wall past each corner and below the floor, so ripples near the edges never show the outside.")]
+    [Range(0f, 0.5f)] public float hiddenOverlap = 0.2f;
+
     [Header("Materials")]
     public Material wallMaterial;
     public Material floorMaterial;
@@ -143,7 +146,8 @@ public class PlayArea : MonoBehaviour
         go.transform.localPosition = localPos;
         go.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
 
-        var mesh = WallMeshGenerator.Create(length, wallHeight, vertexSpacing, "WallMesh_" + wallName);
+        var mesh = WallMeshGenerator.Create(length, wallHeight, vertexSpacing, "WallMesh_" + wallName,
+                                    hiddenOverlap, hiddenOverlap);
         generatedMeshes.Add(mesh);
 
         go.AddComponent<MeshFilter>().sharedMesh = mesh;

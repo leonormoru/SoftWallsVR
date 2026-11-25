@@ -11,34 +11,54 @@ using UnityEngine.Rendering;
 ///   - centred on x (from -width/2 to +width/2), bottom edge at y = 0, top at y = height
 ///   - front face points toward -Z (same as Unity's built-in Quad)
 ///   - UVs are in metres, so a texture tiled (4,4) gives 25 cm cells regardless of wall size
+///
+/// Hidden extensions (optional):
+///   - sideExtension:   extra wall past each end (beyond the corners), x from -(width/2 + ext) to +(width/2 + ext)
+///   - bottomExtension: extra wall below the floor, y from -ext
+///   These parts sit outside the room (behind the neighbouring wall / under the floor), so they are
+///   normally invisible. When a ripple bends the wall near a corner or the floor, they fill the gap
+///   that would otherwise show the empty space outside.
+///   UV (0,0) stays at the real corner on the floor, so the grid/texture lines up the same as before.
 /// </summary>
 public static class WallMeshGenerator
 {
-    public static Mesh Create(float width, float height, float vertexSpacing, string name = "WallGrid")
+    public static Mesh Create(float width, float height, float vertexSpacing, string name = "WallGrid",
+                              float sideExtension = 0f, float bottomExtension = 0f)
     {
         vertexSpacing = Mathf.Max(0.005f, vertexSpacing);
-        int segX = Mathf.Max(1, Mathf.CeilToInt(width / vertexSpacing));
-        int segY = Mathf.Max(1, Mathf.CeilToInt(height / vertexSpacing));
+        sideExtension = Mathf.Max(0f, sideExtension);
+        bottomExtension = Mathf.Max(0f, bottomExtension);
+
+        // Full size of the mesh including the hidden parts.
+        float meshWidth = width + 2f * sideExtension;
+        float meshHeight = height + bottomExtension;
+        float xMin = -meshWidth * 0.5f;   // left end, past the corner
+        float yMin = -bottomExtension;    // bottom edge, below the floor
+
+        int segX = Mathf.Max(1, Mathf.CeilToInt(meshWidth / vertexSpacing));
+        int segY = Mathf.Max(1, Mathf.CeilToInt(meshHeight / vertexSpacing));
         int vx = segX + 1;
         int vy = segY + 1;
         int vertexCount = vx * vy;
 
         var vertices = new Vector3[vertexCount];
-        var normals  = new Vector3[vertexCount];
+        var normals = new Vector3[vertexCount];
         var tangents = new Vector4[vertexCount];
-        var uvs      = new Vector2[vertexCount];
+        var uvs = new Vector2[vertexCount];
 
         for (int j = 0; j < vy; j++)
         {
-            float y = height * j / segY;
+            float y = yMin + meshHeight * j / segY;
             for (int i = 0; i < vx; i++)
             {
-                float x = -width * 0.5f + width * i / segX;
+                float x = xMin + meshWidth * i / segX;
                 int idx = j * vx + i;
                 vertices[idx] = new Vector3(x, y, 0f);
-                normals[idx]  = Vector3.back;                 // front face toward -Z
+                normals[idx] = Vector3.back;                 // front face toward -Z
                 tangents[idx] = new Vector4(1f, 0f, 0f, -1f); // u along +X, v along +Y
-                uvs[idx]      = new Vector2(x + width * 0.5f, y);
+                // Measured from the REAL corner and floor (not the mesh edge), so the hidden
+                // parts get negative UVs and the visible grid stays where it was.
+                uvs[idx] = new Vector2(x + width * 0.5f, y);
             }
         }
 
@@ -61,10 +81,10 @@ public static class WallMeshGenerator
 
         var mesh = new Mesh { name = name };
         mesh.indexFormat = vertexCount > 65535 ? IndexFormat.UInt32 : IndexFormat.UInt16;
-        mesh.vertices  = vertices;
-        mesh.normals   = normals;
-        mesh.tangents  = tangents;
-        mesh.uv        = uvs;
+        mesh.vertices = vertices;
+        mesh.normals = normals;
+        mesh.tangents = tangents;
+        mesh.uv = uvs;
         mesh.triangles = triangles;
         mesh.RecalculateBounds();
 
