@@ -675,6 +675,7 @@ MonoBehaviour:
   depth: 2.5
   wallHeight: 2.5
   vertexSpacing: 0.025
+  hiddenOverlap: 0.2
   wallMaterial: {fileID: 2100000, guid: a3cab91d5cab725419742ef8655956ab, type: 2}
   floorMaterial: {fileID: 2100000, guid: 704f5ec8b57eb5644958e5107eff5ba6, type: 2}
   head: {fileID: 1247506299}
@@ -878,7 +879,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 6598815579406187037, guid: 18ddb545287c546e19cc77dc9fbb2189, type: 3}
       propertyPath: m_IsActive
-      value: 1
+      value: 0
       objectReference: {fileID: 0}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
