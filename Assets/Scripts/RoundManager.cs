@@ -1,35 +1,46 @@
+using System.Collections;
 using System.Collections.Generic;
 using TMPro;
+using Unity.XR.CoreUtils;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
+using UnityEngine.XR.Interaction.Toolkit.Interactors;
 
 /// <summary>
-/// Runs the collection task:
-///   WaitingForStart   -> nothing in the room; StartRound() begins (for now: Y button / T key,
-///                        later: the "Begin" button of the start menu)
-///   Collecting        -> items appear; each one collected is logged
-///   ReturningToCenter -> all items collected; a finish pad appears in the centre of the room
-///   Finished          -> participant stepped onto the finish pad; summary is shown
+/// Runs the whole test for one participant:
 ///
-/// The logger keeps recording until the participant reaches the finish pad. An "all_collected"
-/// event marks the moment the last item was picked up, so collection time and return time can be
-/// separated in the analysis.
+///   EnterId        dark screen, participant types their ID on the keypad, presses Start
+///                  -> condition order: ID ending in an even digit = Deforming, then Static
+///                                      ID ending in an odd digit  = Static, then Deforming
+///   Instructions   dark screen with objective + controls, "Begin" button
+///   Collecting     room appears with the items already spawned; HUD shows "Items x/y"
+///   ReturningToCenter  all items collected; green finish pad in the centre; HUD "Return to the centre"
+///   Questionnaire  dark screen: remove the headset and fill in the post-condition questionnaire,
+///                  "Continue" button -> Instructions for the next condition
+///                  (after the last condition the button goes back to EnterId for a new participant)
+///
+/// During a round the participant has no controls besides collecting: no menu, no condition switch,
+/// no respawn, no recenter. The controllers' far ray is only active in the menus (to press buttons).
 ///
 /// Item positions are in PLAY-AREA coordinates (metres, origin = floor centre, +Z = North wall),
-/// so they follow the room when you recenter. Same layout in both conditions.
+/// so they follow the room's calibration. Same layout in both conditions.
 ///
-/// Experimenter controls:  Y (left) = start round,  X (left) = switch condition between rounds,
-///                         B (right) = abort round.
+/// Editor shortcuts: number keys / Backspace = keypad, Enter = press the current screen's button,
+///                   B = abort the current round.
 /// </summary>
 public class RoundManager : MonoBehaviour
 {
-    public enum State { WaitingForStart, Collecting, ReturningToCenter, Finished }
+    public enum State { EnterId, Instructions, Collecting, ReturningToCenter, Questionnaire }
 
     [Header("References")]
     public PlayArea playArea;
     public BodyTracker tracker;
     public SessionLogger logger;
     public Collectable collectablePrefab;
+    [Tooltip("Near-Far Interactors of both controllers. Their far ray is on in the menus (to press buttons) " +
+             "and off during rounds (items must be reached by hand). Found automatically if empty.")]
+    public NearFarInteractor[] handInteractors;
 
     [Header("Item layout (play-area local, metres)")]
     [Tooltip("Leave empty to auto-generate from the room size. Right-click the component > Generate default layout to edit by hand.")]
@@ -44,33 +55,75 @@ public class RoundManager : MonoBehaviour
     [Header("Round")]
     [Tooltip("Round ends (as not completed) after this many seconds. 0 = no limit.")]
     public float maxRoundDuration = 180f;
-    [Tooltip("Show the collision count to the participant (nice for the demo; consider hiding it in the real study).")]
-    public bool showCollisionsToParticipant = true;
-    [Tooltip("Debug: show the current closest distance to a wall on the wrist HUD (useful for the demo and for tuning).")]
-    public bool showDistanceOnHud = true;
+    [Tooltip("Recenter the room on the participant's head when they press Begin. Off by default: the room should " +
+             "stay aligned with the physical lab, so calibrate once with A on the ID screen instead.")]
+    public bool recenterOnBegin = false;
 
-    [Header("UI (optional, TextMeshPro 3D texts)")]
-    [Tooltip("Small text on the wrist: items, time.")]
+    [Header("Menu (one world-space canvas with three panels)")]
+    public Canvas menuCanvas;
+    [Tooltip("How far in front of the user the menu appears (metres).")]
+    public float menuDistance = 1.2f;
+
+    [Space]
+    public GameObject idPanel;
+    public NumericKeypad idKeypad;
+    public Button idStartButton;
+    public TMP_Text idErrorText;
+
+    [Space]
+    public GameObject instructionsPanel;
+    public TMP_Text instructionsText;
+    public Button beginButton;
+
+    [Space]
+    public GameObject questionnairePanel;
+    public TMP_Text questionnaireText;
+    public Button continueButton;
+    public TMP_Text continueButtonLabel;
+
+    [Header("HUD (head-locked)")]
+    [Tooltip("'Items 3/9' while collecting, 'Return to the centre' afterwards.")]
     public TMP_Text hudText;
-    [Tooltip("Big text above the centre of the room: instructions and end-of-round summary.")]
-    public TMP_Text messageText;
+    [Tooltip("Object hidden whenever no round is running (menus). Defaults to the canvas that contains the HUD text.")]
+    public GameObject hudRoot;
 
-    [Header("Experimenter controls")]
-    public InputActionProperty startRoundAction = new InputActionProperty(
-        new InputAction("StartRound", InputActionType.Button, "<XRController>{LeftHand}/secondaryButton"));
-    public InputActionProperty switchConditionAction = new InputActionProperty(
-        new InputAction("SwitchCondition", InputActionType.Button, "<XRController>{LeftHand}/primaryButton"));
-    public InputActionProperty abortRoundAction = new InputActionProperty(
-        new InputAction("AbortRound", InputActionType.Button, "<XRController>{RightHand}/secondaryButton"));
+    [Header("Environment")]
+    [Tooltip("Background colour while a menu is shown (the room is hidden).")]
+    public Color menuBackground = Color.black;
 
-    public State CurrentState { get; private set; } = State.WaitingForStart;
+    // ------------------------------------------------------------------ public state
+
+    public const int TotalRounds = 2;
+
+    public State CurrentState { get; private set; } = State.EnterId;
     public bool IsRoundActive => CurrentState == State.Collecting || CurrentState == State.ReturningToCenter;
+    public string ParticipantId { get; private set; } = "";
+    public Condition[] ConditionOrder { get; private set; }
+    public int RoundNumber { get; private set; }               // 1-based
+    public Condition CurrentCondition => ConditionOrder[RoundNumber - 1];
     public int ItemsTotal { get; private set; }
     public int ItemsCollected => ItemsTotal - activeItems.Count;
 
+    /// <summary>Name shown to the participant for each condition.</summary>
+    public static string DisplayName(Condition c) =>
+        c == Condition.C1_Static ? "Static Walls" : "Deforming Walls";
+
+    /// <summary>Even last digit -> Deforming first. Odd -> Static first.</summary>
+    public static Condition[] OrderFor(string id)
+    {
+        int lastDigit = id[id.Length - 1] - '0';
+        return lastDigit % 2 == 0
+            ? new[] { Condition.C2_Ripple, Condition.C1_Static }
+            : new[] { Condition.C1_Static, Condition.C2_Ripple };
+    }
+
+    // ------------------------------------------------------------------ private
+
     readonly List<Collectable> activeItems = new List<Collectable>();
     GameObject pad;
-    string lastSummary = "";
+    Camera cam;
+    CameraClearFlags originalClearFlags;
+    Color originalBackground;
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -80,40 +133,63 @@ public class RoundManager : MonoBehaviour
         if (tracker == null) tracker = FindAnyObjectByType<BodyTracker>();
         if (logger == null) logger = FindAnyObjectByType<SessionLogger>();
 
-        if (logger != null) logger.enableTestControls = false; // this script drives the rounds now
+        if (handInteractors == null || handInteractors.Length == 0)
+        {
+            var origin = FindAnyObjectByType<XROrigin>();
+            if (origin != null) handInteractors = origin.GetComponentsInChildren<NearFarInteractor>(true);
+        }
+
+        cam = tracker != null && tracker.head != null ? tracker.head.GetComponent<Camera>() : Camera.main;
+        if (cam != null) { originalClearFlags = cam.clearFlags; originalBackground = cam.backgroundColor; }
+
+        if (hudRoot == null && hudText != null)
+        {
+            var hudCanvas = hudText.GetComponentInParent<Canvas>(true);
+            hudRoot = hudCanvas != null ? hudCanvas.rootCanvas.gameObject : hudText.gameObject;
+        }
+
         if (itemPositions.Count == 0) GenerateDefaultLayout();
+
+        if (idStartButton != null) idStartButton.onClick.AddListener(SubmitId);
+        if (beginButton != null) beginButton.onClick.AddListener(BeginRound);
+        if (continueButton != null) continueButton.onClick.AddListener(ContinueAfterQuestionnaire);
     }
 
-    void Start()
+    IEnumerator Start()
     {
         CreatePad();
         pad.SetActive(false);
-        if (hudText != null) hudText.text = "";
-        UpdateWaitingMessage();
+        SetHudVisible(false);
+        ShowMenu(null);       // hide everything until we know where the user's head is
+        SetRoomVisible(false);
+        yield return WaitForHeadTracking();
+        ShowEnterId();
     }
 
-    void OnEnable()
+    /// <summary>
+    /// On the headset, the first frames often have no head pose yet (camera still at the floor origin),
+    /// which would place the first menu on the floor. Wait until the head is actually tracked.
+    /// </summary>
+    IEnumerator WaitForHeadTracking()
     {
-        Bind(startRoundAction, OnStartRound);
-        Bind(switchConditionAction, OnSwitchCondition);
-        Bind(abortRoundAction, OnAbort);
-    }
-
-    void OnDisable()
-    {
-        Unbind(startRoundAction, OnStartRound);
-        Unbind(switchConditionAction, OnSwitchCondition);
-        Unbind(abortRoundAction, OnAbort);
+        Transform head = tracker != null && tracker.head != null ? tracker.head : (cam != null ? cam.transform : null);
+        float waited = 0f;
+        while (head != null && head.localPosition.sqrMagnitude < 1e-6f && waited < 5f)
+        {
+            waited += Time.unscaledDeltaTime;
+            yield return null;
+        }
+        yield return null; // one more frame so the pose has settled
     }
 
     void Update()
     {
 #if UNITY_EDITOR
-        if (Keyboard.current != null)
+        var kb = Keyboard.current;
+        if (kb != null)
         {
-            if (Keyboard.current.tKey.wasPressedThisFrame) StartRound();
-            if (Keyboard.current.cKey.wasPressedThisFrame) SwitchCondition();
-            if (Keyboard.current.bKey.wasPressedThisFrame) AbortRound();
+            if (kb.enterKey.wasPressedThisFrame || kb.numpadEnterKey.wasPressedThisFrame) PressCurrentButton();
+            if (kb.bKey.wasPressedThisFrame) AbortRound();
         }
 #endif
         if (!IsRoundActive) return;
@@ -122,36 +198,164 @@ public class RoundManager : MonoBehaviour
 
         if (CurrentState == State.ReturningToCenter && IsHeadOnPad())
         {
-            FinishRound(completed: true);
+            EndRound(completed: true);
             return;
         }
 
         float t = logger != null ? logger.RoundTime : 0f;
-        if (maxRoundDuration > 0f && t >= maxRoundDuration) FinishRound(completed: false);
+        if (maxRoundDuration > 0f && t >= maxRoundDuration) EndRound(completed: false);
     }
 
-    void UpdateHud()
-    {
-        if (hudText == null) return;
+    // ------------------------------------------------------------------ screens
 
-        float t = logger != null ? logger.RoundTime : 0f;
-        string hud = CurrentState == State.ReturningToCenter
-            ? $"Return to the centre\n{FormatTime(t)}"
-            : $"Items {ItemsCollected}/{ItemsTotal}\n{FormatTime(t)}";
-        if (showCollisionsToParticipant && logger != null && logger.Current != null)
-            hud += $"\nCollisions {logger.Current.TotalCollisions}";
-        if (showDistanceOnHud && tracker != null)
-            hud += $"\nWall {tracker.MinDistance * 100f:F0} cm";
-        hudText.text = hud;
+    void ShowEnterId()
+    {
+        CurrentState = State.EnterId;
+        ParticipantId = "";
+        RoundNumber = 0;
+        if (idKeypad != null) idKeypad.Clear();
+        if (idErrorText != null) idErrorText.text = "";
+        playArea.allowManualRecenter = true; // experimenter calibrates here (A), before handing over
+        ShowMenu(idPanel);
     }
 
-    // ------------------------------------------------------------------ round control
-
-    /// <summary>Starts a round. Later this is what the start menu's "Begin" button calls.</summary>
-    public void StartRound()
+    /// <summary>Start button on the ID screen.</summary>
+    public void SubmitId()
     {
-        if (IsRoundActive) return;
+        if (CurrentState != State.EnterId) return;
+
+        string id = idKeypad != null ? idKeypad.Value : "";
+        if (string.IsNullOrEmpty(id))
+        {
+            if (idErrorText != null) idErrorText.text = "Please enter your participant number";
+            return;
+        }
+
+        ParticipantId = id;
+        ConditionOrder = OrderFor(id);
+        RoundNumber = 1;
+        logger?.BeginSession(id, $"order={ConditionOrder[0]};{ConditionOrder[1]}");
+        ShowInstructions();
+    }
+
+    void ShowInstructions()
+    {
+        CurrentState = State.Instructions;
+        playArea.allowManualRecenter = false;
+        logger?.SetCondition(CurrentCondition);
+        if (instructionsText != null) instructionsText.text = BuildInstructions();
+        ShowMenu(instructionsPanel);
+    }
+
+    void ShowQuestionnaire()
+    {
+        CurrentState = State.Questionnaire;
+        bool last = RoundNumber >= TotalRounds;
+
+        if (questionnaireText != null)
+        {
+            questionnaireText.text =
+                $"<b>Round {RoundNumber} of {TotalRounds} complete</b>\n\n" +
+                "Please remove the headset and fill in the\n" +
+                $"questionnaire for <b>round {RoundNumber}</b>.\n\n" +
+                (last
+                    ? "This was the last round. Thank you for participating!"
+                    : "When you are done, put the headset back on\nand press Continue.");
+        }
+        if (continueButtonLabel != null) continueButtonLabel.text = last ? "Back to main menu" : "Continue";
+
+        logger?.LogEvent("questionnaire_shown");
+        ShowMenu(questionnairePanel);
+    }
+
+    /// <summary>Continue button on the questionnaire screen.</summary>
+    public void ContinueAfterQuestionnaire()
+    {
+        if (CurrentState != State.Questionnaire) return;
+        logger?.LogEvent("questionnaire_continue");
+
+        if (RoundNumber >= TotalRounds)
+        {
+            logger?.EndSession();
+            ShowEnterId();
+        }
+        else
+        {
+            RoundNumber++;
+            ShowInstructions();
+        }
+    }
+
+    string BuildInstructions()
+    {
+        bool touch = collectablePrefab != null && collectablePrefab.collectOn == Collectable.CollectTrigger.Touch;
+        string collectHow = touch
+            ? "Reach an object with your hand to collect it"
+            : "Reach an object with your hand and press the\n<b>grip</b> button (side of the controller) to collect it";
+
+        return
+            $"<size=80%>Round {RoundNumber} of {TotalRounds}</size>\n" +
+            $"<size=90%>This round: <b><color=#7FB2FF>{DisplayName(CurrentCondition)}</color></b></size>\n\n" +
+            "<size=130%><b>Collect all the blue objects</b></size>\n\n" +
+            "• Walk around the room\n" +
+            $"• {collectHow}\n" +
+            "• Try <b>not</b> to touch the walls\n" +
+            "• When you have them all, return to the\n<color=#3CDC64>green circle</color> in the centre\n\n" +
+            "<size=80%>Point at the button and pull the <b>trigger</b> to begin.</size>";
+    }
+
+    /// <summary>Shows one menu panel (or none) in front of the user, with the room hidden.</summary>
+    void ShowMenu(GameObject panel)
+    {
+        if (idPanel != null) idPanel.SetActive(panel == idPanel);
+        if (instructionsPanel != null) instructionsPanel.SetActive(panel == instructionsPanel);
+        if (questionnairePanel != null) questionnairePanel.SetActive(panel == questionnairePanel);
+
+        bool menuOpen = panel != null;
+        if (menuOpen) SetHudVisible(false);
+        if (menuCanvas != null)
+        {
+            menuCanvas.gameObject.SetActive(menuOpen);
+            if (menuOpen) PlaceMenuInFrontOfUser();
+        }
+        SetFarRay(menuOpen);
+        if (menuOpen) SetRoomVisible(false);
+    }
+
+    void PlaceMenuInFrontOfUser()
+    {
+        Transform head = tracker != null && tracker.head != null ? tracker.head : (cam != null ? cam.transform : null);
+        if (head == null) return;
+
+        Vector3 fwd = Vector3.ProjectOnPlane(head.forward, Vector3.up);
+        if (fwd.sqrMagnitude < 1e-4f) fwd = Vector3.forward;
+        fwd.Normalize();
+
+        menuCanvas.transform.SetPositionAndRotation(head.position + fwd * menuDistance, Quaternion.LookRotation(fwd));
+    }
+
+    void PressCurrentButton()
+    {
+        switch (CurrentState)
+        {
+            case State.EnterId: SubmitId(); break;
+            case State.Instructions: BeginRound(); break;
+            case State.Questionnaire: ContinueAfterQuestionnaire(); break;
+        }
+    }
+
+    // ------------------------------------------------------------------ round
+
+    /// <summary>Begin button on the instructions screen: room appears with the items already in place.</summary>
+    public void BeginRound()
+    {
+        if (CurrentState != State.Instructions) return;
         if (collectablePrefab == null) { Debug.LogError("[RoundManager] No collectable prefab assigned."); return; }
+
+        if (recenterOnBegin) playArea.Recenter();
+
+        ShowMenu(null);
+        SetRoomVisible(true);
 
         ClearItems();
         for (int i = 0; i < itemPositions.Count; i++)
@@ -167,15 +371,16 @@ public class RoundManager : MonoBehaviour
         ItemsTotal = activeItems.Count;
 
         CurrentState = State.Collecting;
-        if (pad != null) pad.SetActive(false);
-        SetMessage("");
-
+        UpdateHud();
+        SetHudVisible(true);
+        logger?.SetCondition(CurrentCondition);
         logger?.StartRound();
     }
 
+    /// <summary>Experimenter only (editor key B). Ends the round as not completed.</summary>
     public void AbortRound()
     {
-        if (IsRoundActive) FinishRound(completed: false);
+        if (IsRoundActive) EndRound(completed: false);
     }
 
     void OnItemCollected(Collectable item)
@@ -192,28 +397,18 @@ public class RoundManager : MonoBehaviour
         CurrentState = State.ReturningToCenter;
         logger?.LogEvent("all_collected");
         if (pad != null) pad.SetActive(true);
-        SetMessage("All items collected!\nReturn to the centre of the room");
     }
 
-    void FinishRound(bool completed)
+    void EndRound(bool completed)
     {
         if (!IsRoundActive) return;
-        CurrentState = State.Finished;
 
         ClearItems();
         logger?.EndRound(completed);
-
-        var s = logger != null ? logger.Current : null;
-        lastSummary = completed ? "Round complete!" : "Round stopped";
-        if (s != null)
-        {
-            lastSummary += $"\nTime {FormatTime(s.Duration)}\nItems {s.ItemsCollected}/{ItemsTotal}";
-            if (showCollisionsToParticipant) lastSummary += $"\nCollisions {s.TotalCollisions}";
-        }
-
-        if (hudText != null) hudText.text = "";
         if (pad != null) pad.SetActive(false);
-        SetMessage(lastSummary);
+        SetHudVisible(false);
+
+        ShowQuestionnaire();
     }
 
     void ClearItems()
@@ -227,19 +422,45 @@ public class RoundManager : MonoBehaviour
         activeItems.Clear();
     }
 
-    // ------------------------------------------------------------------ experimenter
-
-    public void SwitchCondition()
+    void UpdateHud()
     {
-        if (IsRoundActive || logger == null) return;
-        logger.ToggleCondition();
-        if (CurrentState == State.WaitingForStart) UpdateWaitingMessage();
-        else SetMessage(lastSummary + $"\n\n<size=60%>Next: [{logger.condition}]</size>");
+        if (hudText == null) return;
+        string hud = CurrentState == State.ReturningToCenter
+            ? "Return to the centre"
+            : $"Items {ItemsCollected}/{ItemsTotal}";
+        if (hudText.text != hud) hudText.text = hud;
     }
 
-    void OnStartRound(InputAction.CallbackContext _) => StartRound();
-    void OnSwitchCondition(InputAction.CallbackContext _) => SwitchCondition();
-    void OnAbort(InputAction.CallbackContext _) => AbortRound();
+    void SetHudVisible(bool visible)
+    {
+        if (hudRoot != null) hudRoot.SetActive(visible);
+        else if (hudText != null) hudText.gameObject.SetActive(visible);
+    }
+
+    // ------------------------------------------------------------------ environment
+
+    void SetRoomVisible(bool visible)
+    {
+        playArea.SetVisible(visible);
+        if (cam == null) return;
+        if (visible)
+        {
+            cam.clearFlags = originalClearFlags;
+            cam.backgroundColor = originalBackground;
+        }
+        else
+        {
+            cam.clearFlags = CameraClearFlags.SolidColor;
+            cam.backgroundColor = menuBackground;
+        }
+    }
+
+    void SetFarRay(bool on)
+    {
+        if (handInteractors == null) return;
+        foreach (var i in handInteractors)
+            if (i != null) i.enableFarCasting = on;
+    }
 
     // ------------------------------------------------------------------ finish pad
 
@@ -259,17 +480,6 @@ public class RoundManager : MonoBehaviour
         if (tracker == null || tracker.head == null) return false;
         Vector3 local = playArea.transform.InverseTransformPoint(tracker.head.position);
         return new Vector2(local.x, local.z).magnitude < padRadius;
-    }
-
-    void UpdateWaitingMessage()
-    {
-        string cond = logger != null ? logger.condition.ToString() : "?";
-        SetMessage($"Collect all the floating objects.\nTry not to touch the walls.\n<size=60%>[{cond}]</size>");
-    }
-
-    void SetMessage(string text)
-    {
-        if (messageText != null && messageText.text != text) messageText.text = text;
     }
 
     // ------------------------------------------------------------------ layout
@@ -317,29 +527,5 @@ public class RoundManager : MonoBehaviour
         }
         Gizmos.color = Color.green;
         Gizmos.DrawWireSphere(Vector3.zero, padRadius);
-    }
-
-    // ------------------------------------------------------------------ helpers
-
-    static string FormatTime(float seconds)
-    {
-        int s = Mathf.FloorToInt(seconds);
-        return $"{s / 60}:{s % 60:00}";
-    }
-
-    static void Bind(InputActionProperty prop, System.Action<InputAction.CallbackContext> handler)
-    {
-        var a = prop.action;
-        if (a == null) return;
-        a.performed += handler;
-        a.Enable();
-    }
-
-    static void Unbind(InputActionProperty prop, System.Action<InputAction.CallbackContext> handler)
-    {
-        var a = prop.action;
-        if (a == null) return;
-        a.performed -= handler;
-        if (prop.reference == null) a.Disable();
     }
 }

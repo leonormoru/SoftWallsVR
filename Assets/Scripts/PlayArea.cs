@@ -23,9 +23,6 @@ public class PlayArea : MonoBehaviour
     [Tooltip("Distance between wall vertices. 0.025 = 2.5 cm (about 10k vertices per 2.5 m wall).")]
     [Range(0.01f, 0.1f)] public float vertexSpacing = 0.025f;
 
-    [Tooltip("Hidden extra wall past each corner and below the floor, so ripples near the edges never show the outside.")]
-    [Range(0f, 0.5f)] public float hiddenOverlap = 0.2f;
-
     [Header("Materials")]
     public Material wallMaterial;
     public Material floorMaterial;
@@ -44,6 +41,9 @@ public class PlayArea : MonoBehaviour
 
     [Tooltip("In the editor / XR simulator, centre the room on the camera automatically when Play starts.")]
     public bool recenterOnStartInEditor = true;
+
+    [Tooltip("When false, the recenter button (A / R) does nothing. RoundManager turns it off outside the start menu.")]
+    public bool allowManualRecenter = true;
 
     // ------------------------------------------------------------------ walls
 
@@ -110,8 +110,15 @@ public class PlayArea : MonoBehaviour
     void Update()
     {
 #if UNITY_EDITOR
-        if (Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame) Recenter();
+        if (allowManualRecenter && Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame) Recenter();
 #endif
+    }
+
+    /// <summary>Shows or hides the whole room (floor, walls, lights, anything under it with a Renderer).</summary>
+    public void SetVisible(bool visible)
+    {
+        foreach (var r in GetComponentsInChildren<Renderer>(true)) r.enabled = visible;
+        foreach (var l in GetComponentsInChildren<Light>(true)) l.enabled = visible;
     }
 
     void OnDestroy()
@@ -119,7 +126,7 @@ public class PlayArea : MonoBehaviour
         foreach (var m in generatedMeshes) if (m != null) Destroy(m);
     }
 
-    void OnRecenterPressed(InputAction.CallbackContext _) => Recenter();
+    void OnRecenterPressed(InputAction.CallbackContext _) { if (allowManualRecenter) Recenter(); }
 
     // ------------------------------------------------------------------ building
 
@@ -146,8 +153,7 @@ public class PlayArea : MonoBehaviour
         go.transform.localPosition = localPos;
         go.transform.localRotation = Quaternion.Euler(0f, yaw, 0f);
 
-        var mesh = WallMeshGenerator.Create(length, wallHeight, vertexSpacing, "WallMesh_" + wallName,
-                                    hiddenOverlap, hiddenOverlap);
+        var mesh = WallMeshGenerator.Create(length, wallHeight, vertexSpacing, "WallMesh_" + wallName);
         generatedMeshes.Add(mesh);
 
         go.AddComponent<MeshFilter>().sharedMesh = mesh;

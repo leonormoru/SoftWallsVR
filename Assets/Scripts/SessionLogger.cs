@@ -3,7 +3,6 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 public enum Condition { C1_Static, C2_Ripple }
 
@@ -12,22 +11,16 @@ public enum Condition { C1_Static, C2_Ripple }
 ///
 /// Files (in Application.persistentDataPath/Logs/):
 ///   {participant}_{date_time}/samples.csv  - head/hand positions + wall distances, sampleRate times per second
-///   {participant}_{date_time}/events.csv   - round start/end, collision start/end, item collected, custom events
-///   summary.csv                             - ONE row per round, appended across all sessions (ready for analysis)
+///   {participant}_{date_time}/events.csv   - session start, round start/end, collisions, items, questionnaire breaks
+///   summary.csv                             - ONE row per round, appended across all participants (ready for analysis)
 ///
 /// Positions are logged in PLAY-AREA coordinates (origin = centre of the floor, +Z = North wall),
 /// so data from different sessions/calibrations line up.
 ///
-/// Usage from other scripts (round flow / collectables):
-///   logger.condition = Condition.C1_Static;   // before starting
-///   logger.StartRound();
-///   logger.NotifyCollected("Cube_3");
-///   logger.EndRound();                        // completed = true
-///   logger.RoundEnded += summary => ...       // e.g. show end screen
-///
-/// Temporary test controls (until the round flow exists):
-///   B (right controller) / T key : start or stop a round
-///   X (left controller)  / C key : switch condition C1 <-> C2 (only between rounds)
+/// Driven by RoundManager:
+///   BeginSession(id, detail)  -> new folder for this participant
+///   SetCondition(c); StartRound(); NotifyCollected(name); EndRound(completed)   (once per condition)
+///   EndSession()              -> closes the files
 /// </summary>
 [DefaultExecutionOrder(50)] // after BodyTracker (-50), so we read this frame's values
 public class SessionLogger : MonoBehaviour
@@ -35,8 +28,8 @@ public class SessionLogger : MonoBehaviour
     [Header("References")]
     public BodyTracker tracker;
 
-    [Header("Session")]
-    public string participantId = "P01";
+    [Header("Session (set by RoundManager)")]
+    public string participantId = "P00";
     public Condition condition = Condition.C2_Ripple;
 
     [Header("Sampling")]
@@ -44,16 +37,10 @@ public class SessionLogger : MonoBehaviour
     [Tooltip("A body part closer than this (metres) counts as 'near the wall' in the summary.")]
     public float nearThreshold = 0.20f;
 
-    [Header("Temporary test controls")]
-    public bool enableTestControls = true;
-    public InputActionProperty toggleRoundAction = new InputActionProperty(
-        new InputAction("ToggleRound", InputActionType.Button, "<XRController>{RightHand}/secondaryButton"));
-    public InputActionProperty toggleConditionAction = new InputActionProperty(
-        new InputAction("ToggleCondition", InputActionType.Button, "<XRController>{LeftHand}/primaryButton"));
-
     // ------------------------------------------------------------------ public state
 
     public bool IsRecording { get; private set; }
+    public bool HasSession => samplesWriter != null;
     public int RoundIndex { get; private set; }
     public float RoundTime => IsRecording ? Time.time - roundStartTime : 0f;
     public string SessionFolder { get; private set; }
@@ -102,29 +89,6 @@ public class SessionLogger : MonoBehaviour
         if (tracker == null) tracker = FindAnyObjectByType<BodyTracker>();
     }
 
-    void OnEnable()
-    {
-        Bind(toggleRoundAction, OnToggleRound);
-        Bind(toggleConditionAction, OnToggleCondition);
-    }
-
-    void OnDisable()
-    {
-        Unbind(toggleRoundAction, OnToggleRound);
-        Unbind(toggleConditionAction, OnToggleCondition);
-    }
-
-    void Update()
-    {
-#if UNITY_EDITOR
-        if (enableTestControls && Keyboard.current != null)
-        {
-            if (Keyboard.current.tKey.wasPressedThisFrame) ToggleRound();
-            if (Keyboard.current.cKey.wasPressedThisFrame) ToggleCondition();
-        }
-#endif
-    }
-
     void LateUpdate()
     {
         if (!IsRecording || tracker == null) return;
@@ -164,6 +128,29 @@ public class SessionLogger : MonoBehaviour
 
     // ------------------------------------------------------------------ public API
 
+    /// <summary>Starts a new participant: closes any previous files and opens a new folder.</summary>
+    public void BeginSession(string id, string detail = "")
+    {
+        if (IsRecording) EndRound(completed: false);
+        CloseFiles();
+
+        participantId = id;
+        RoundIndex = 0;
+        Current = null;
+        EnsureSessionFiles();
+        LogEvent("session_start", detail);
+        FlushAll();
+        Debug.Log($"[Logger] Session for {id} started. Folder: {SessionFolder}");
+    }
+
+    /// <summary>Closes the current participant's files.</summary>
+    public void EndSession()
+    {
+        if (IsRecording) EndRound(completed: false);
+        LogEvent("session_end");
+        CloseFiles();
+    }
+
     public void StartRound()
     {
         if (IsRecording) { Debug.LogWarning("[Logger] Round already running."); return; }
@@ -189,7 +176,7 @@ public class SessionLogger : MonoBehaviour
 
         LogEvent("round_start");
         WriteSample();
-        Debug.Log($"[Logger] Round {RoundIndex} started ({condition}). Folder: {SessionFolder}");
+        Debug.Log($"[Logger] Round {RoundIndex} started ({condition}).");
     }
 
     public void EndRound(bool completed = true)
@@ -213,7 +200,7 @@ public class SessionLogger : MonoBehaviour
         RoundEnded?.Invoke(Current);
     }
 
-    /// <summary>Call from the collectable script when an item is picked up.</summary>
+    /// <summary>Call from the collectable flow when an item is picked up.</summary>
     public void NotifyCollected(string itemName)
     {
         if (!IsRecording) return;
@@ -221,7 +208,7 @@ public class SessionLogger : MonoBehaviour
         LogEvent("collected", itemName, Current.ItemsCollected.ToString(Inv));
     }
 
-    /// <summary>Generic event line, e.g. LogEvent("questionnaire", "safety", "6").</summary>
+    /// <summary>Generic event line, e.g. LogEvent("questionnaire_shown").</summary>
     public void LogEvent(string evt, string detail = "", string value = "", string part = "", string wall = "")
     {
         if (eventsWriter == null) return;
@@ -230,22 +217,10 @@ public class SessionLogger : MonoBehaviour
             evt, part, wall, value, Esc(detail)));
     }
 
-    public void ToggleRound()
-    {
-        if (IsRecording) EndRound(completed: false);
-        else StartRound();
-    }
-
-    public void ToggleCondition()
-    {
-        if (IsRecording) { Debug.LogWarning("[Logger] Can't change condition during a round."); return; }
-        SetCondition(condition == Condition.C1_Static ? Condition.C2_Ripple : Condition.C1_Static);
-    }
-
     public void SetCondition(Condition c)
     {
+        if (IsRecording) { Debug.LogWarning("[Logger] Can't change condition during a round."); return; }
         condition = c;
-        Debug.Log($"[Logger] Condition = {condition}");
         ConditionChanged?.Invoke(condition);
     }
 
@@ -403,23 +378,4 @@ public class SessionLogger : MonoBehaviour
     static string FOrEmpty(float v) => float.IsInfinity(v) || float.IsNaN(v) ? "" : F(v);
     static string Esc(string s) =>
         string.IsNullOrEmpty(s) ? "" : (s.IndexOfAny(new[] { ',', '"', '\n' }) >= 0 ? "\"" + s.Replace("\"", "\"\"") + "\"" : s);
-
-    void OnToggleRound(InputAction.CallbackContext _) { if (enableTestControls) ToggleRound(); }
-    void OnToggleCondition(InputAction.CallbackContext _) { if (enableTestControls) ToggleCondition(); }
-
-    static void Bind(InputActionProperty prop, Action<InputAction.CallbackContext> handler)
-    {
-        var a = prop.action;
-        if (a == null) return;
-        a.performed += handler;
-        a.Enable();
-    }
-
-    void Unbind(InputActionProperty prop, Action<InputAction.CallbackContext> handler)
-    {
-        var a = prop.action;
-        if (a == null) return;
-        a.performed -= handler;
-        if (prop.reference == null) a.Disable();
-    }
 }
