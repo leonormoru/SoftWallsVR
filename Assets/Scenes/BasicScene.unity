@@ -1886,6 +1886,8 @@ MonoBehaviour:
   logger: {fileID: 1129810865}
   collectablePrefab: {fileID: 2347362954668787299, guid: 96c5830e0fa1886409092bbc598aeb6d, type: 3}
   handInteractors: []
+  disablePokeInteractors: 1
+  handGrabRadius: 0.05
   spawnOneAtATime: 1
   useCustomLayout: 0
   itemPositions: []

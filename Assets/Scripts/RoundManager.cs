@@ -6,6 +6,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 using UnityEngine.XR.Interaction.Toolkit.Interactors;
+using UnityEngine.XR.Interaction.Toolkit.Interactors.Casters;
 
 /// <summary>
 /// Runs the whole test for one participant:
@@ -44,6 +45,14 @@ public class RoundManager : MonoBehaviour
     [Tooltip("Near-Far Interactors of both controllers. Their far ray is on in the menus (to press buttons) " +
              "and off during rounds (items must be reached by hand). Found automatically if empty.")]
     public NearFarInteractor[] handInteractors;
+
+    [Header("Hand reach")]
+    [Tooltip("Turn off the controllers' Poke Interactors (the small teardrop pointer ~10 cm in front of each " +
+             "controller). Not needed here (menus use the ray) and it lets people touch items without reaching.")]
+    public bool disablePokeInteractors = true;
+    [Tooltip("Radius (m) of the grab sphere around each controller. The starter rig uses 0.10, which grabs items " +
+             "a hand's width away. Smaller = the hand really has to be at the object. 0 = keep the rig's value.")]
+    [Range(0f, 0.15f)] public float handGrabRadius = 0.05f;
 
     [Header("Item layout (play-area local, metres)")]
     [Tooltip("Show one item at a time, in list order; the next appears when the current one is collected. " +
@@ -156,11 +165,10 @@ public class RoundManager : MonoBehaviour
         if (tracker == null) tracker = FindAnyObjectByType<BodyTracker>();
         if (logger == null) logger = FindAnyObjectByType<SessionLogger>();
 
-        if (handInteractors == null || handInteractors.Length == 0)
-        {
-            var origin = FindAnyObjectByType<XROrigin>();
-            if (origin != null) handInteractors = origin.GetComponentsInChildren<NearFarInteractor>(true);
-        }
+        var origin = FindAnyObjectByType<XROrigin>();
+        if ((handInteractors == null || handInteractors.Length == 0) && origin != null)
+            handInteractors = origin.GetComponentsInChildren<NearFarInteractor>(true);
+        ConfigureHandReach(origin);
 
         cam = tracker != null && tracker.head != null ? tracker.head.GetComponent<Camera>() : Camera.main;
         if (cam != null) { originalClearFlags = cam.clearFlags; originalBackground = cam.backgroundColor; }
@@ -514,6 +522,23 @@ public class RoundManager : MonoBehaviour
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = menuBackground;
         }
+    }
+
+    /// <summary>Removes the poke pointers and shrinks the grab sphere, so items must be reached with the hand.</summary>
+    void ConfigureHandReach(XROrigin origin)
+    {
+        if (disablePokeInteractors && origin != null)
+            foreach (var poke in origin.GetComponentsInChildren<XRPokeInteractor>(true))
+                poke.gameObject.SetActive(false);
+
+        if (handGrabRadius > 0f && handInteractors != null)
+            foreach (var interactor in handInteractors)
+            {
+                if (interactor == null) continue;
+                // The near (grab) caster is a sphere; the far caster is a curve, so this only changes grabbing.
+                foreach (var caster in interactor.GetComponentsInChildren<SphereInteractionCaster>(true))
+                    caster.castRadius = handGrabRadius;
+            }
     }
 
     void SetFarRay(bool on)
