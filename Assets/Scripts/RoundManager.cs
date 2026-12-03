@@ -13,6 +13,9 @@ using UnityEngine.XR.Interaction.Toolkit.Interactors;
 ///   EnterId        dark screen, participant types their ID on the keypad, presses Start
 ///                  -> condition order: ID ending in an even digit = Deforming, then Static
 ///                                      ID ending in an odd digit  = Static, then Deforming
+///   (Practice)     optional first round with a few items in the middle of the room only, so the
+///                  participant learns walking/collecting without ever approaching a wall.
+///                  Not recorded as a round (only practice_start / practice_end events), no questionnaire.
 ///   Instructions   dark screen with objective + controls, "Begin" button
 ///   Collecting     room appears with the items already spawned; HUD shows "Items x/y"
 ///   ReturningToCenter  all items collected; green finish pad in the centre; HUD "Return to the centre"
@@ -59,6 +62,19 @@ public class RoundManager : MonoBehaviour
              "stay aligned with the physical lab, so calibrate once with A on the ID screen instead.")]
     public bool recenterOnBegin = false;
 
+    [Header("Practice round (not recorded)")]
+    [Tooltip("Run a short practice round before the first condition, with items only in the middle of the room.")]
+    public bool includePracticeRound = true;
+    [Tooltip("Practice item positions (play-area local, metres). Keep them well away from the walls " +
+             "(cyan in the Scene view) so the practice never shows how the wall behaves.")]
+    public List<Vector3> practiceItemPositions = new List<Vector3>
+    {
+        new Vector3( 0.55f, 1.10f,  0.20f),
+        new Vector3(-0.50f, 1.35f, -0.25f),
+        new Vector3( 0.15f, 0.95f, -0.55f),
+        new Vector3(-0.25f, 1.45f,  0.55f),
+    };
+
     [Header("Menu (one world-space canvas with three panels)")]
     public Canvas menuCanvas;
     [Tooltip("How far in front of the user the menu appears (metres).")]
@@ -99,8 +115,10 @@ public class RoundManager : MonoBehaviour
     public bool IsRoundActive => CurrentState == State.Collecting || CurrentState == State.ReturningToCenter;
     public string ParticipantId { get; private set; } = "";
     public Condition[] ConditionOrder { get; private set; }
-    public int RoundNumber { get; private set; }               // 1-based
-    public Condition CurrentCondition => ConditionOrder[RoundNumber - 1];
+    public int RoundNumber { get; private set; }               // 1-based (during practice: the round that comes next)
+    public bool IsPractice { get; private set; }
+    /// <summary>During practice the walls behave as static (and items stay away from them anyway).</summary>
+    public Condition CurrentCondition => IsPractice ? Condition.C1_Static : ConditionOrder[RoundNumber - 1];
     public int ItemsTotal { get; private set; }
     public int ItemsCollected => ItemsTotal - activeItems.Count;
 
@@ -203,7 +221,7 @@ public class RoundManager : MonoBehaviour
         }
 
         float t = logger != null ? logger.RoundTime : 0f;
-        if (maxRoundDuration > 0f && t >= maxRoundDuration) EndRound(completed: false);
+        if (!IsPractice && maxRoundDuration > 0f && t >= maxRoundDuration) EndRound(completed: false);
     }
 
     // ------------------------------------------------------------------ screens
@@ -213,6 +231,7 @@ public class RoundManager : MonoBehaviour
         CurrentState = State.EnterId;
         ParticipantId = "";
         RoundNumber = 0;
+        IsPractice = false;
         if (idKeypad != null) idKeypad.Clear();
         if (idErrorText != null) idErrorText.text = "";
         playArea.allowManualRecenter = true; // experimenter calibrates here (A), before handing over
@@ -234,6 +253,7 @@ public class RoundManager : MonoBehaviour
         ParticipantId = id;
         ConditionOrder = OrderFor(id);
         RoundNumber = 1;
+        IsPractice = includePracticeRound && practiceItemPositions.Count > 0;
         logger?.BeginSession(id, $"order={ConditionOrder[0]};{ConditionOrder[1]}");
         ShowInstructions();
     }
@@ -293,9 +313,14 @@ public class RoundManager : MonoBehaviour
             ? "Reach an object with your hand to collect it"
             : "Reach an object with your hand and press the\n<b>grip</b> button (side of the controller) to collect it";
 
+        string header = IsPractice
+            ? "<size=120%><b><color=#7FB2FF>Practice round</color></b></size>\n" +
+              "<size=85%>Get used to walking around and collecting objects.\nThis round is not recorded.</size>\n\n"
+            : $"<size=80%>Round {RoundNumber} of {TotalRounds}</size>\n" +
+              $"<size=90%>This round: <b><color=#7FB2FF>{DisplayName(CurrentCondition)}</color></b></size>\n\n";
+
         return
-            $"<size=80%>Round {RoundNumber} of {TotalRounds}</size>\n" +
-            $"<size=90%>This round: <b><color=#7FB2FF>{DisplayName(CurrentCondition)}</color></b></size>\n\n" +
+            header +
             "<size=130%><b>Collect all the blue objects</b></size>\n\n" +
             "• Walk around the room\n" +
             $"• {collectHow}\n" +
@@ -358,13 +383,14 @@ public class RoundManager : MonoBehaviour
         SetRoomVisible(true);
 
         ClearItems();
-        for (int i = 0; i < itemPositions.Count; i++)
+        var positions = IsPractice ? practiceItemPositions : itemPositions;
+        for (int i = 0; i < positions.Count; i++)
         {
             var item = Instantiate(collectablePrefab, playArea.transform);
-            item.transform.localPosition = itemPositions[i];
+            item.transform.localPosition = positions[i];
             item.SlotIndex = i;
-            item.IsNearWall = DistanceToWallLocal(itemPositions[i]) < nearWallThreshold;
-            item.name = $"Item_{i:00}" + (item.IsNearWall ? "_wall" : "");
+            item.IsNearWall = DistanceToWallLocal(positions[i]) < nearWallThreshold;
+            item.name = (IsPractice ? "Practice_" : "Item_") + $"{i:00}" + (item.IsNearWall ? "_wall" : "");
             item.Collected += OnItemCollected;
             activeItems.Add(item);
         }
@@ -374,7 +400,8 @@ public class RoundManager : MonoBehaviour
         UpdateHud();
         SetHudVisible(true);
         logger?.SetCondition(CurrentCondition);
-        logger?.StartRound();
+        if (IsPractice) logger?.LogEvent("practice_start");
+        else logger?.StartRound();
     }
 
     /// <summary>Experimenter only (editor key B). Ends the round as not completed.</summary>
@@ -387,7 +414,7 @@ public class RoundManager : MonoBehaviour
     {
         item.Collected -= OnItemCollected;
         activeItems.Remove(item);
-        logger?.NotifyCollected(item.name);
+        if (!IsPractice) logger?.NotifyCollected(item.name);
 
         if (activeItems.Count == 0) BeginReturnToCenter();
     }
@@ -395,7 +422,7 @@ public class RoundManager : MonoBehaviour
     void BeginReturnToCenter()
     {
         CurrentState = State.ReturningToCenter;
-        logger?.LogEvent("all_collected");
+        if (!IsPractice) logger?.LogEvent("all_collected");
         if (pad != null) pad.SetActive(true);
     }
 
@@ -404,10 +431,19 @@ public class RoundManager : MonoBehaviour
         if (!IsRoundActive) return;
 
         ClearItems();
-        logger?.EndRound(completed);
         if (pad != null) pad.SetActive(false);
         SetHudVisible(false);
 
+        if (IsPractice)
+        {
+            // Practice done: straight to the instructions of round 1 (no questionnaire, nothing recorded).
+            logger?.LogEvent(completed ? "practice_end" : "practice_skipped");
+            IsPractice = false;
+            ShowInstructions();
+            return;
+        }
+
+        logger?.EndRound(completed);
         ShowQuestionnaire();
     }
 
@@ -522,6 +558,12 @@ public class RoundManager : MonoBehaviour
         foreach (var p in itemPositions)
         {
             Gizmos.color = DistanceToWallLocal(p) < nearWallThreshold ? Color.red : Color.yellow;
+            Gizmos.DrawWireSphere(p, 0.06f);
+            Gizmos.DrawLine(p, new Vector3(p.x, 0f, p.z));
+        }
+        Gizmos.color = Color.cyan;
+        foreach (var p in practiceItemPositions)
+        {
             Gizmos.DrawWireSphere(p, 0.06f);
             Gizmos.DrawLine(p, new Vector3(p.x, 0f, p.z));
         }
