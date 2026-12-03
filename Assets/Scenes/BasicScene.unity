@@ -1450,6 +1450,8 @@ MonoBehaviour:
   condition: 1
   sampleRate: 20
   nearThreshold: 0.2
+  approachEnterDistance: 0.4
+  approachExitMargin: 0.05
 --- !u!1 &1160687111
 GameObject:
   m_ObjectHideFlags: 0
@@ -1890,6 +1892,12 @@ MonoBehaviour:
   padRadius: 0.3
   maxRoundDuration: 180
   recenterOnBegin: 0
+  includePracticeRound: 1
+  practiceItemPositions:
+  - {x: 0.55, y: 1.1, z: 0.2}
+  - {x: -0.5, y: 1.35, z: -0.25}
+  - {x: 0.15, y: 0.95, z: -0.55}
+  - {x: -0.25, y: 1.45, z: 0.55}
   menuCanvas: {fileID: 1619403265}
   menuDistance: 1.2
   idPanel: {fileID: 781906811}
@@ -1905,6 +1913,7 @@ MonoBehaviour:
   continueButtonLabel: {fileID: 1951996567}
   hudText: {fileID: 842753281}
   hudRoot: {fileID: 0}
+  hudDrawOnTopOfWalls: 1
   menuBackground: {r: 0, g: 0, b: 0, a: 1}
 --- !u!4 &1252414199
 Transform:

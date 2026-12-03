@@ -14,6 +14,13 @@ public enum Condition { C1_Static, C2_Ripple }
 ///   {participant}_{date_time}/events.csv   - session start, round start/end, collisions, items, questionnaire breaks
 ///   summary.csv                             - ONE row per round, appended across all participants (ready for analysis)
 ///
+/// Avoidance distance ("closest distance per approach"):
+///   An approach starts when a body part comes closer than approachEnterDistance (40 cm) to a wall and
+///   ends when it moves back out past approachEnterDistance + approachExitMargin (45 cm). The closest
+///   distance reached during each approach is logged as an "approach" event, and summary.csv gets the
+///   number of approaches and the MEAN of those closest distances, per body part and for "any" part
+///   (= whichever part is closest to a wall at each moment). Negative values = the approach touched the wall.
+///
 /// Positions are logged in PLAY-AREA coordinates (origin = centre of the floor, +Z = North wall),
 /// so data from different sessions/calibrations line up.
 ///
@@ -36,6 +43,13 @@ public class SessionLogger : MonoBehaviour
     [Range(1f, 90f)] public float sampleRate = 20f;
     [Tooltip("A body part closer than this (metres) counts as 'near the wall' in the summary.")]
     public float nearThreshold = 0.20f;
+
+    [Header("Avoidance distance (per approach)")]
+    [Tooltip("An approach starts when a body part comes closer than this to a wall (metres).")]
+    public float approachEnterDistance = 0.40f;
+    [Tooltip("The approach only ends once the part is this much further away again (stops tracking jitter " +
+             "around the threshold from splitting one approach into several).")]
+    public float approachExitMargin = 0.05f;
 
     // ------------------------------------------------------------------ public state
 
@@ -68,6 +82,12 @@ public class SessionLogger : MonoBehaviour
         public float ContactTime;   // seconds with at least one part touching a wall
         public float NearTime;      // seconds with at least one part within nearThreshold
 
+        // Approaches, indexed 0 = head, 1 = left hand, 2 = right hand, 3 = any part (closest of the three)
+        public int[] Approaches = new int[ApproachTracks];
+        public double[] SumApproachMin = new double[ApproachTracks];
+        public float MeanApproachMin(int track) =>
+            Approaches[track] > 0 ? (float)(SumApproachMin[track] / Approaches[track]) : float.NaN;
+
         public int TotalCollisions => Collisions[0] + Collisions[1] + Collisions[2];
         public float MeanDistance(int part) =>
             SampleCount[part] > 0 ? (float)(SumDistance[part] / SampleCount[part]) : float.NaN;
@@ -77,6 +97,16 @@ public class SessionLogger : MonoBehaviour
     // ------------------------------------------------------------------ private
 
     static readonly CultureInfo Inv = CultureInfo.InvariantCulture; // always '.' decimals (PT locale uses ',')
+
+    const int ApproachTracks = 4;
+    const int AnyTrack = 3;
+    static readonly string[] TrackNames = { "Head", "LeftHand", "RightHand", "Any" };
+
+    // state of the approach currently in progress, per track
+    readonly bool[] inApproach = new bool[ApproachTracks];
+    readonly float[] approachMin = new float[ApproachTracks];
+    readonly float[] approachStart = new float[ApproachTracks];
+    readonly string[] approachWall = new string[ApproachTracks];
 
     StreamWriter samplesWriter, eventsWriter;
     float roundStartTime, sampleAccumulator, flushTimer;
@@ -95,15 +125,22 @@ public class SessionLogger : MonoBehaviour
 
         float dt = Time.deltaTime;
         bool anyContact = false, anyNear = false;
+        float closest = float.PositiveInfinity;
+        string closestWall = "";
 
         foreach (var p in tracker.Points)
         {
             if (!p.IsValid) continue;
             int i = (int)p.Part;
+            string wallName = p.Wall != null ? p.Wall.Name : "";
             if (p.IsColliding) anyContact = true;
             if (p.Distance < nearThreshold) anyNear = true;
             if (p.Distance < Current.MinDistance[i]) Current.MinDistance[i] = p.Distance;
+
+            UpdateApproach(i, p.Distance, wallName);
+            if (p.Distance < closest) { closest = p.Distance; closestWall = wallName; }
         }
+        if (!float.IsInfinity(closest)) UpdateApproach(AnyTrack, closest, closestWall);
         if (anyContact) Current.ContactTime += dt;
         if (anyNear) Current.NearTime += dt;
 
@@ -163,6 +200,7 @@ public class SessionLogger : MonoBehaviour
         IsRecording = true;
         roundStartTime = Time.time;
         sampleAccumulator = 0f;
+        for (int i = 0; i < ApproachTracks; i++) inApproach[i] = false;
         Current = new RoundSummary
         {
             Participant = participantId,
@@ -184,6 +222,8 @@ public class SessionLogger : MonoBehaviour
         if (!IsRecording) return;
 
         WriteSample();
+        for (int i = 0; i < ApproachTracks; i++)      // an approach still open when the round ends still counts
+            if (inApproach[i]) CloseApproach(i);
         Current.Duration = RoundTime;
         Current.Completed = completed;
         LogEvent("round_end", completed ? "completed" : "aborted", F(Current.Duration));
@@ -224,6 +264,40 @@ public class SessionLogger : MonoBehaviour
         ConditionChanged?.Invoke(condition);
     }
 
+    // ------------------------------------------------------------------ approaches
+
+    void UpdateApproach(int track, float distance, string wall)
+    {
+        if (!inApproach[track])
+        {
+            if (distance < approachEnterDistance)
+            {
+                inApproach[track] = true;
+                approachMin[track] = distance;
+                approachWall[track] = wall;
+                approachStart[track] = RoundTime;
+            }
+            return;
+        }
+
+        if (distance < approachMin[track])
+        {
+            approachMin[track] = distance;
+            approachWall[track] = wall;
+        }
+        if (distance > approachEnterDistance + approachExitMargin) CloseApproach(track);
+    }
+
+    void CloseApproach(int track)
+    {
+        inApproach[track] = false;
+        Current.Approaches[track]++;
+        Current.SumApproachMin[track] += approachMin[track];
+        // value = closest distance in this approach; detail = how long the approach lasted (s)
+        LogEvent("approach", F(RoundTime - approachStart[track]), F(approachMin[track]),
+                 TrackNames[track], approachWall[track]);
+    }
+
     // ------------------------------------------------------------------ collision callbacks
 
     void OnCollisionStarted(BodyTracker.Point p)
@@ -254,7 +328,10 @@ public class SessionLogger : MonoBehaviour
         "collisions_total,collisions_head,collisions_lh,collisions_rh," +
         "contact_time_s,near_time_s,near_threshold_m," +
         "min_d_head,min_d_lh,min_d_rh,min_d_overall," +
-        "mean_d_head,mean_d_lh,mean_d_rh";
+        "mean_d_head,mean_d_lh,mean_d_rh," +
+        "approach_enter_m," +
+        "approaches_head,approaches_lh,approaches_rh,approaches_any," +
+        "mean_approach_min_head,mean_approach_min_lh,mean_approach_min_rh,mean_approach_min_any";
 
     void WriteSample()
     {
@@ -318,6 +395,19 @@ public class SessionLogger : MonoBehaviour
     {
         string path = Path.Combine(LogsRoot, "summary.csv");
         bool isNew = !File.Exists(path);
+
+        // If summary.csv was written by an older version (different columns), keep it under another name
+        // and start a fresh one, so one file never mixes two column layouts.
+        if (!isNew)
+        {
+            string firstLine;
+            using (var r = new StreamReader(path)) firstLine = r.ReadLine();
+            if (firstLine != SummaryHeader)
+            {
+                File.Move(path, Path.Combine(LogsRoot, $"summary_old_{DateTime.Now:yyyyMMdd_HHmmss}.csv"));
+                isNew = true;
+            }
+        }
         using (var w = new StreamWriter(path, append: true, Encoding.UTF8))
         {
             if (isNew) w.WriteLine(SummaryHeader);
@@ -330,7 +420,12 @@ public class SessionLogger : MonoBehaviour
                 F(s.ContactTime), F(s.NearTime), F(nearThreshold),
                 FOrEmpty(s.MinDistance[0]), FOrEmpty(s.MinDistance[1]), FOrEmpty(s.MinDistance[2]),
                 FOrEmpty(s.OverallMinDistance),
-                FOrEmpty(s.MeanDistance(0)), FOrEmpty(s.MeanDistance(1)), FOrEmpty(s.MeanDistance(2))));
+                FOrEmpty(s.MeanDistance(0)), FOrEmpty(s.MeanDistance(1)), FOrEmpty(s.MeanDistance(2)),
+                F(approachEnterDistance),
+                s.Approaches[0].ToString(Inv), s.Approaches[1].ToString(Inv),
+                s.Approaches[2].ToString(Inv), s.Approaches[3].ToString(Inv),
+                FOrEmpty(s.MeanApproachMin(0)), FOrEmpty(s.MeanApproachMin(1)),
+                FOrEmpty(s.MeanApproachMin(2)), FOrEmpty(s.MeanApproachMin(3))));
         }
     }
 

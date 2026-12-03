@@ -102,6 +102,8 @@ public class RoundManager : MonoBehaviour
     public TMP_Text hudText;
     [Tooltip("Object hidden whenever no round is running (menus). Defaults to the canvas that contains the HUD text.")]
     public GameObject hudRoot;
+    [Tooltip("Draw the HUD on top of everything, so walls closer than the HUD never hide it.")]
+    public bool hudDrawOnTopOfWalls = true;
 
     [Header("Environment")]
     [Tooltip("Background colour while a menu is shown (the room is hidden).")]
@@ -165,6 +167,8 @@ public class RoundManager : MonoBehaviour
             var hudCanvas = hudText.GetComponentInParent<Canvas>(true);
             hudRoot = hudCanvas != null ? hudCanvas.rootCanvas.gameObject : hudText.gameObject;
         }
+        if (hudDrawOnTopOfWalls && hudRoot != null && hudRoot.GetComponent<HudAlwaysOnTop>() == null)
+            hudRoot.AddComponent<HudAlwaysOnTop>();
 
         if (itemPositions.Count == 0) GenerateDefaultLayout();
 
