@@ -46,7 +46,14 @@ public class RoundManager : MonoBehaviour
     public NearFarInteractor[] handInteractors;
 
     [Header("Item layout (play-area local, metres)")]
-    [Tooltip("Leave empty to auto-generate from the room size. Right-click the component > Generate default layout to edit by hand.")]
+    [Tooltip("Show one item at a time, in list order; the next appears when the current one is collected. " +
+             "Every near-wall item then gives one clean, separate approach in the data.")]
+    public bool spawnOneAtATime = true;
+    [Tooltip("Off (recommended): both layouts are generated from the room size every time the app starts. " +
+             "On: use the two position lists below exactly as they are (edit them by hand).")]
+    public bool useCustomLayout = false;
+    [Tooltip("Round item positions, in the order they appear. Generated from the room size unless 'Use Custom Layout' is on. " +
+             "Right-click the component > Generate default layout to see / edit them.")]
     public List<Vector3> itemPositions = new List<Vector3>();
     [Tooltip("Items closer than this to a wall are labelled '_wall' in the logs.")]
     public float nearWallThreshold = 0.45f;
@@ -65,15 +72,9 @@ public class RoundManager : MonoBehaviour
     [Header("Practice round (not recorded)")]
     [Tooltip("Run a short practice round before the first condition, with items only in the middle of the room.")]
     public bool includePracticeRound = true;
-    [Tooltip("Practice item positions (play-area local, metres). Keep them well away from the walls " +
-             "(cyan in the Scene view) so the practice never shows how the wall behaves.")]
-    public List<Vector3> practiceItemPositions = new List<Vector3>
-    {
-        new Vector3( 0.55f, 1.10f,  0.20f),
-        new Vector3(-0.50f, 1.35f, -0.25f),
-        new Vector3( 0.15f, 0.95f, -0.55f),
-        new Vector3(-0.25f, 1.45f,  0.55f),
-    };
+    [Tooltip("Practice item positions, in the order they appear (play-area local, metres). Kept well away from " +
+             "the walls and at easy heights (cyan in the Scene view), so the practice never shows how the wall behaves.")]
+    public List<Vector3> practiceItemPositions = new List<Vector3>();
 
     [Header("Menu (one world-space canvas with three panels)")]
     public Canvas menuCanvas;
@@ -122,7 +123,7 @@ public class RoundManager : MonoBehaviour
     /// <summary>During practice the walls behave as static (and items stay away from them anyway).</summary>
     public Condition CurrentCondition => IsPractice ? Condition.C1_Static : ConditionOrder[RoundNumber - 1];
     public int ItemsTotal { get; private set; }
-    public int ItemsCollected => ItemsTotal - activeItems.Count;
+    public int ItemsCollected { get; private set; }
 
     /// <summary>Name shown to the participant for each condition.</summary>
     public static string DisplayName(Condition c) =>
@@ -140,6 +141,8 @@ public class RoundManager : MonoBehaviour
     // ------------------------------------------------------------------ private
 
     readonly List<Collectable> activeItems = new List<Collectable>();
+    List<Vector3> currentPositions = new List<Vector3>();
+    int nextItemIndex;
     GameObject pad;
     Camera cam;
     CameraClearFlags originalClearFlags;
@@ -170,7 +173,8 @@ public class RoundManager : MonoBehaviour
         if (hudDrawOnTopOfWalls && hudRoot != null && hudRoot.GetComponent<HudAlwaysOnTop>() == null)
             hudRoot.AddComponent<HudAlwaysOnTop>();
 
-        if (itemPositions.Count == 0) GenerateDefaultLayout();
+        if (!useCustomLayout || itemPositions.Count == 0) GenerateDefaultLayout();
+        if (!useCustomLayout || practiceItemPositions.Count == 0) GenerateDefaultPracticeLayout();
 
         if (idStartButton != null) idStartButton.onClick.AddListener(SubmitId);
         if (beginButton != null) beginButton.onClick.AddListener(BeginRound);
@@ -387,25 +391,40 @@ public class RoundManager : MonoBehaviour
         SetRoomVisible(true);
 
         ClearItems();
-        var positions = IsPractice ? practiceItemPositions : itemPositions;
-        for (int i = 0; i < positions.Count; i++)
-        {
-            var item = Instantiate(collectablePrefab, playArea.transform);
-            item.transform.localPosition = positions[i];
-            item.SlotIndex = i;
-            item.IsNearWall = DistanceToWallLocal(positions[i]) < nearWallThreshold;
-            item.name = (IsPractice ? "Practice_" : "Item_") + $"{i:00}" + (item.IsNearWall ? "_wall" : "");
-            item.Collected += OnItemCollected;
-            activeItems.Add(item);
-        }
-        ItemsTotal = activeItems.Count;
+        currentPositions = IsPractice ? practiceItemPositions : itemPositions;
+        nextItemIndex = 0;
+        ItemsCollected = 0;
+        ItemsTotal = currentPositions.Count;
 
         CurrentState = State.Collecting;
-        UpdateHud();
-        SetHudVisible(true);
         logger?.SetCondition(CurrentCondition);
         if (IsPractice) logger?.LogEvent("practice_start");
         else logger?.StartRound();
+
+        // Spawn after the round has started, so "item_shown" events carry the right round time.
+        if (spawnOneAtATime) SpawnNextItem();
+        else while (nextItemIndex < currentPositions.Count) SpawnNextItem();
+
+        UpdateHud();
+        SetHudVisible(true);
+    }
+
+    void SpawnNextItem()
+    {
+        int i = nextItemIndex++;
+        Vector3 pos = currentPositions[i];
+
+        var item = Instantiate(collectablePrefab, playArea.transform);
+        item.transform.localPosition = pos;
+        item.SlotIndex = i;
+        item.IsNearWall = DistanceToWallLocal(pos) < nearWallThreshold;
+        item.name = (IsPractice ? "Practice_" : "Item_") + $"{i:00}" + (item.IsNearWall ? "_wall" : "");
+        item.Collected += OnItemCollected;
+        activeItems.Add(item);
+
+        // Marks when this item became visible: with one-at-a-time spawning, the time from
+        // item_shown to collected is the approach to that specific item.
+        if (!IsPractice) logger?.LogEvent("item_shown", item.name);
     }
 
     /// <summary>Experimenter only (editor key B). Ends the round as not completed.</summary>
@@ -418,9 +437,11 @@ public class RoundManager : MonoBehaviour
     {
         item.Collected -= OnItemCollected;
         activeItems.Remove(item);
+        ItemsCollected++;
         if (!IsPractice) logger?.NotifyCollected(item.name);
 
-        if (activeItems.Count == 0) BeginReturnToCenter();
+        if (spawnOneAtATime && nextItemIndex < currentPositions.Count) SpawnNextItem();
+        else if (activeItems.Count == 0) BeginReturnToCenter();
     }
 
     void BeginReturnToCenter()
@@ -527,9 +548,13 @@ public class RoundManager : MonoBehaviour
     float DistanceToWallLocal(Vector3 p) =>
         Mathf.Min(playArea.width * 0.5f - Mathf.Abs(p.x), playArea.depth * 0.5f - Mathf.Abs(p.z));
 
+    // Heights: low = bend down, mid = chest, high = reach up (still reachable without stretching).
+    const float Low = 0.55f, Mid = 1.10f, High = 1.65f;
+
     /// <summary>
-    /// 9 items: 6 near walls/corners (25-35 cm from the wall), 3 in the interior.
-    /// Heights vary between 0.9 m and 1.5 m so people have to reach.
+    /// 12 items in the order they appear: 10 near walls (4 corners + 6 along walls, 20-30 cm from the wall,
+    /// so participants still choose how close they get) and 2 in the interior. Consecutive items are on
+    /// different walls, so every near-wall item is a separate approach, and heights mix low / mid / high.
     /// </summary>
     [ContextMenu("Generate default layout")]
     public void GenerateDefaultLayout()
@@ -540,18 +565,40 @@ public class RoundManager : MonoBehaviour
         float hw = playArea.width * 0.5f, hd = playArea.depth * 0.5f;
         itemPositions = new List<Vector3>
         {
-            // near walls
-            new Vector3( 0.35f * hw, 1.30f,  hd - 0.25f),   // North
-            new Vector3( hw - 0.30f, 1.00f, -0.30f * hd),   // East
-            new Vector3(-0.40f * hw, 1.50f, -hd + 0.35f),   // South
-            new Vector3(-hw + 0.25f, 1.10f,  0.40f * hd),   // West
-            // near corners
-            new Vector3( hw - 0.35f, 1.40f,  hd - 0.35f),   // North-East
-            new Vector3(-hw + 0.35f, 0.90f, -hd + 0.30f),   // South-West
-            // interior (outside the finish pad)
-            new Vector3(-0.35f * hw, 1.20f,  0.30f * hd),
-            new Vector3( 0.40f * hw, 1.00f, -0.15f * hd),
-            new Vector3( 0.00f,      1.40f, -0.45f * hd),
+            new Vector3( 0.20f * hw,  Mid,  hd - 0.25f),        //  0 North wall
+            new Vector3(-hw + 0.25f,  Low, -hd + 0.25f),        //  1 South-West corner
+            new Vector3( hw - 0.30f,  High, 0.25f * hd),        //  2 East wall
+            new Vector3(-0.30f * hw,  1.20f, 0.35f * hd),       //  3 interior
+            new Vector3( hw - 0.25f,  Mid, -hd + 0.30f),        //  4 South-East corner
+            new Vector3(-hw + 0.25f,  Low,  0.20f * hd),        //  5 West wall
+            new Vector3( hw - 0.30f,  High, hd - 0.25f),        //  6 North-East corner
+            new Vector3(-0.15f * hw,  Mid, -hd + 0.25f),        //  7 South wall
+            new Vector3(-hw + 0.30f,  Low,  hd - 0.30f),        //  8 North-West corner
+            new Vector3( 0.35f * hw,  1.00f, -0.30f * hd),      //  9 interior
+            new Vector3( hw - 0.25f,  Low, -0.35f * hd),        // 10 East wall
+            new Vector3(-hw + 0.30f,  High, -0.30f * hd),       // 11 West wall
+        };
+    }
+
+    /// <summary>
+    /// 4 practice items: easy heights (1.0-1.3 m), around the centre, at least 0.6 m from every wall
+    /// (pulled further in automatically for small rooms), alternating sides so people walk between them.
+    /// </summary>
+    [ContextMenu("Generate default practice layout")]
+    public void GenerateDefaultPracticeLayout()
+    {
+        if (playArea == null) playArea = FindAnyObjectByType<PlayArea>();
+        if (playArea == null) { Debug.LogError("[RoundManager] Assign the PlayArea first."); return; }
+
+        // Base positions are ~0.6 m from the centre; shrink them if the room is too small to keep 0.6 m from walls.
+        float halfMin = Mathf.Min(playArea.width, playArea.depth) * 0.5f;
+        float scale = Mathf.Clamp((halfMin - 0.6f) / 0.6f, 0.55f, 1f);
+        practiceItemPositions = new List<Vector3>
+        {
+            new Vector3( 0.55f * scale, 1.15f,  0.25f * scale),
+            new Vector3(-0.50f * scale, 1.25f, -0.25f * scale),
+            new Vector3( 0.20f * scale, 1.05f, -0.55f * scale),
+            new Vector3(-0.25f * scale, 1.20f,  0.55f * scale),
         };
     }
 
@@ -559,17 +606,25 @@ public class RoundManager : MonoBehaviour
     {
         if (playArea == null) return;
         Gizmos.matrix = playArea.transform.localToWorldMatrix;
-        foreach (var p in itemPositions)
+        for (int i = 0; i < itemPositions.Count; i++)
         {
+            var p = itemPositions[i];
             Gizmos.color = DistanceToWallLocal(p) < nearWallThreshold ? Color.red : Color.yellow;
             Gizmos.DrawWireSphere(p, 0.06f);
             Gizmos.DrawLine(p, new Vector3(p.x, 0f, p.z));
+#if UNITY_EDITOR
+            UnityEditor.Handles.Label(playArea.transform.TransformPoint(p + Vector3.up * 0.1f), i.ToString());
+#endif
         }
         Gizmos.color = Color.cyan;
-        foreach (var p in practiceItemPositions)
+        for (int i = 0; i < practiceItemPositions.Count; i++)
         {
+            var p = practiceItemPositions[i];
             Gizmos.DrawWireSphere(p, 0.06f);
             Gizmos.DrawLine(p, new Vector3(p.x, 0f, p.z));
+#if UNITY_EDITOR
+            UnityEditor.Handles.Label(playArea.transform.TransformPoint(p + Vector3.up * 0.1f), "P" + i);
+#endif
         }
         Gizmos.color = Color.green;
         Gizmos.DrawWireSphere(Vector3.zero, padRadius);

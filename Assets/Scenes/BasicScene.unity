@@ -1886,11 +1886,13 @@ MonoBehaviour:
   logger: {fileID: 1129810865}
   collectablePrefab: {fileID: 2347362954668787299, guid: 96c5830e0fa1886409092bbc598aeb6d, type: 3}
   handInteractors: []
+  spawnOneAtATime: 1
+  useCustomLayout: 0
   itemPositions: []
   nearWallThreshold: 0.45
   padMaterial: {fileID: 2100000, guid: 7613bd338873ae041af7740e0ec007ab, type: 2}
   padRadius: 0.3
-  maxRoundDuration: 180
+  maxRoundDuration: 300
   recenterOnBegin: 0
   includePracticeRound: 1
   practiceItemPositions:
