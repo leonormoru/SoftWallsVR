@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Unity.XR.CoreUtils;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -78,7 +79,7 @@ public class PlayArea : MonoBehaviour
 
     void Awake()
     {
-        if (head == null && Camera.main != null) head = Camera.main.transform;
+        head = ResolveHead();
         Build();
         // The editor's simulated camera position is arbitrary, so never reuse a saved calibration there.
         if (saveCalibration && !Application.isEditor) LoadCalibration();
@@ -87,7 +88,15 @@ public class PlayArea : MonoBehaviour
     System.Collections.IEnumerator Start()
     {
         if (!Application.isEditor || !recenterOnStartInEditor) yield break;
-        yield return null; // wait one frame so the simulator has placed the camera
+        // Wait until the headset (or simulator) actually reports a pose: in the first frames the camera
+        // still sits at the rig origin, and recentering there puts the room in the wrong place.
+        float waited = 0f;
+        while (head != null && head.localPosition.sqrMagnitude < 1e-6f && waited < 5f)
+        {
+            waited += Time.unscaledDeltaTime;
+            yield return null;
+        }
+        yield return null;
         Recenter();
     }
 
@@ -199,6 +208,7 @@ public class PlayArea : MonoBehaviour
     /// </summary>
     public void Recenter()
     {
+        if (head == null || head.GetComponent<Camera>() == null) head = ResolveHead();
         if (head == null) { Debug.LogWarning("[PlayArea] No head transform to recenter on."); return; }
 
         Vector3 fwd = Vector3.ProjectOnPlane(head.forward, Vector3.up);
@@ -210,6 +220,25 @@ public class PlayArea : MonoBehaviour
 
         Debug.Log($"[PlayArea] Recentered at ({head.position.x:F2}, {head.position.z:F2}), yaw {yaw:F0}°");
         Recentered?.Invoke();
+    }
+
+    /// <summary>
+    /// The head must be the tracked headset CAMERA (XR Origin > Camera Offset > Main Camera).
+    /// Its parent "Camera Offset" never moves with the headset, so using it would always centre the room
+    /// on the rig origin instead of on the user. If the field points at anything without a Camera,
+    /// the XR Origin's camera is used instead.
+    /// </summary>
+    Transform ResolveHead()
+    {
+        if (head != null && head.GetComponent<Camera>() != null) return head;
+
+        var origin = FindAnyObjectByType<XROrigin>();
+        Transform cam = origin != null && origin.Camera != null ? origin.Camera.transform
+                      : (Camera.main != null ? Camera.main.transform : null);
+
+        if (head != null && cam != null)
+            Debug.LogWarning($"[PlayArea] 'Head' was set to '{head.name}', which is not the headset camera. Using '{cam.name}' instead.");
+        return cam != null ? cam : head;
     }
 
     void ApplyCalibration(float x, float z, float yaw)

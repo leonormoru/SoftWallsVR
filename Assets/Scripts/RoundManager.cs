@@ -25,7 +25,9 @@ using UnityEngine.XR.Interaction.Toolkit.Interactors.Casters;
 ///                  (after the last condition the button goes back to EnterId for a new participant)
 ///
 /// During a round the participant has no controls besides collecting: no menu, no condition switch,
-/// no respawn, no recenter. The controllers' far ray is only active in the menus (to press buttons).
+/// no respawn. The room can be recentred at any time (A button / R key); each recentre is logged as a
+/// "recentered" event, because positions logged before and after it are relative to a moved room.
+/// The controllers' far ray is only active in the menus (to press buttons).
 ///
 /// Item positions are in PLAY-AREA coordinates (metres, origin = floor centre, +Z = North wall),
 /// so they follow the room's calibration. Same layout in both conditions.
@@ -170,6 +172,10 @@ public class RoundManager : MonoBehaviour
             handInteractors = origin.GetComponentsInChildren<NearFarInteractor>(true);
         ConfigureHandReach(origin);
 
+        // Recentring is allowed at any point of the test (A button / R key in the editor).
+        playArea.allowManualRecenter = true;
+        playArea.Recentered += OnRoomRecentered;
+
         cam = tracker != null && tracker.head != null ? tracker.head.GetComponent<Camera>() : Camera.main;
         if (cam != null) { originalClearFlags = cam.clearFlags; originalBackground = cam.backgroundColor; }
 
@@ -250,7 +256,6 @@ public class RoundManager : MonoBehaviour
         IsPractice = false;
         if (idKeypad != null) idKeypad.Clear();
         if (idErrorText != null) idErrorText.text = "";
-        playArea.allowManualRecenter = true; // experimenter calibrates here (A), before handing over
         ShowMenu(idPanel);
     }
 
@@ -277,7 +282,6 @@ public class RoundManager : MonoBehaviour
     void ShowInstructions()
     {
         CurrentState = State.Instructions;
-        playArea.allowManualRecenter = false;
         logger?.SetCondition(CurrentCondition);
         if (instructionsText != null) instructionsText.text = BuildInstructions();
         ShowMenu(instructionsPanel);
@@ -373,6 +377,18 @@ public class RoundManager : MonoBehaviour
         fwd.Normalize();
 
         menuCanvas.transform.SetPositionAndRotation(head.position + fwd * menuDistance, Quaternion.LookRotation(fwd));
+    }
+
+    /// <summary>After a recentre: log it, and bring an open menu back in front of the user.</summary>
+    void OnRoomRecentered()
+    {
+        logger?.LogEvent("recentered");
+        if (menuCanvas != null && menuCanvas.gameObject.activeSelf) PlaceMenuInFrontOfUser();
+    }
+
+    void OnDestroy()
+    {
+        if (playArea != null) playArea.Recentered -= OnRoomRecentered;
     }
 
     void PressCurrentButton()
